@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Lime Python Compiler</title>
+    <script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>
+    <style>
+        :root {
+            --bg: #1e1e2f; --panel: #111827; --text: #fff; --sub: #aaa;
+            --run-btn-bg: #22c55e; --clear-btn-bg: #ef4444;
+            --output-bg: #000; --output-text: #00ff9c;
+        }
+        body.light {
+            --bg: #f5f5f5; --panel: #ffffff; --text: #111; --sub: #555;
+            --output-bg: #eee; --output-text: #111;
+        }
+        body { margin: 0; font-family: "Segoe UI", sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; transition: 0.3s; }
+        header { display: flex; align-items: center; justify-content: space-between; padding: 10px 15px; background: var(--panel); border-bottom: 1px solid #333; }
+        .actions { display: flex; gap: 10px; align-items: center; }
+        button { padding: 6px 14px; border: none; border-radius: 5px; cursor: pointer; font-weight: bold; color: white; }
+        button:disabled { background: #777 !important; cursor: not-allowed; }
+        .run { background: var(--run-btn-bg); } .clear { background: var(--clear-btn-bg); }
+        .main { flex: 1; display: flex; overflow: hidden; }
+        .editor-wrapper { flex: 1; display: flex; background: var(--panel); border-right: 1px solid #333; overflow: hidden; }
+        #lineNumbers { width: 45px; color: var(--sub); text-align: right; padding: 10px 8px; font-family: monospace; line-height: 20px; border-right: 1px solid #333; }
+        textarea#code { flex: 1; padding: 10px; background: transparent; color: var(--text); border: none; outline: none; font-family: monospace; font-size: 14px; line-height: 20px; resize: none; }
+        .right { width: 40%; display: flex; flex-direction: column; background: var(--panel); }
+        #output { flex: 1; background: var(--output-bg); color: var(--output-text); padding: 12px; font-family: monospace; font-size: 14px; overflow-y: auto; white-space: pre-wrap; }
+        .file-box { padding: 10px; border-top: 1px solid #333; font-size: 12px; color: var(--sub); }
+        footer { text-align: center; padding: 6px; font-size: 12px; background: var(--panel); color: var(--sub); }
+    </style>
+</head>
+<body>
+
+<header>
+    <div class="title">🍋 Lime Python Compiler</div>
+    <div class="actions">
+        <button class="run" id="run-btn" disabled>Loading...</button>
+        <button class="clear" id="clear-btn">Clear</button>
+        <span class="toggle" id="themeToggle" style="cursor:pointer; font-size:20px;">🌙</span>
+    </div>
+</header>
+
+<div class="main">
+    <div class="editor-wrapper">
+        <div id="lineNumbers">1</div>
+        <textarea id="code" placeholder="# Write Python here...&#10;# To read an uploaded file:&#10;# with open('yourfile.txt', 'r') as f: print(f.read())"></textarea>
+    </div>
+    <div class="right">
+        <div id="output">Initializing Engine...</div>
+        <div class="file-box">
+            <input type="file" id="fileInput" accept=".txt,.csv,.dat" />
+            <button id="downloadOutputBtn" style="width:100%; margin-top:5px; background:#555;">Download Output</button>
+            <p>Developed by VK | Powered by ChatGPT & Gemini</p>
+        </div>
+    </div>
+</div>
+
+<script>
+    let worker;
+    let watchdog;
+    const executionTimeout = 5000; 
+    const output = document.getElementById("output");
+    const runBtn = document.getElementById("run-btn");
+    const textarea = document.getElementById("code");
+    const lineNumbers = document.getElementById("lineNumbers");
+
+    const workerCode = `
+        importScripts("https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js");
+        let pyodide;
+        async function init() {
+            pyodide = await loadPyodide();
+            self.postMessage({ type: 'READY' });
+        }
+        init();
+        self.onmessage = async (e) => {
+            if (e.data.type === 'RUN') {
+                try {
+                    if (e.data.fileName) {
+                        pyodide.FS.writeFile(e.data.fileName, e.data.fileContent);
+                    }
+                    await pyodide.runPythonAsync("import sys, io\\nsys.stdout = io.StringIO()\\nsys.stderr = io.StringIO()");
+                    await pyodide.runPythonAsync(e.data.code);
+                    const stdout = pyodide.runPython("sys.stdout.getvalue()");
+                    const stderr = pyodide.runPython("sys.stderr.getvalue()");
+                    self.postMessage({ type: 'RESULT', stdout, stderr });
+                } catch (err) {
+                    self.postMessage({ type: 'ERROR', error: err.message });
+                }
+            }
+        };
+    `;
+
+    function startWorker() {
+        if (worker) worker.terminate();
+        const blob = new Blob([workerCode], { type: 'application/javascript' });
+        worker = new Worker(URL.createObjectURL(blob));
+        worker.onmessage = (e) => {
+            const data = e.data;
+            if (data.type === 'READY') {
+                runBtn.disabled = false; runBtn.textContent = "Run";
+                output.innerText = "✅ Engine Ready";
+            } else if (data.type === 'RESULT') {
+                clearTimeout(watchdog);
+                output.innerText = (data.stdout || "") + (data.stderr ? "\n❌ " + data.stderr : "");
+                if(!data.stdout && !data.stderr) output.innerText = "✔ Done (No output)";
+                resetUI();
+            } else if (data.type === 'ERROR') {
+                clearTimeout(watchdog);
+                output.innerText = "❌ Error:\n" + data.error;
+                resetUI();
+            }
+        };
+    }
+
+    function resetUI() { runBtn.disabled = false; runBtn.textContent = "Run"; }
+
+    function haltExecution() {
+        worker.terminate();
+        output.innerHTML = `<span style="color:#f59e0b">⚠️ Code Halted: Timeout (Possible Infinite Loop). Engine restarted.</span>`;
+        startWorker(); resetUI();
+    }
+
+    runBtn.onclick = () => {
+        const code = textarea.value.trim();
+        if (!code) return;
+        runBtn.disabled = true; runBtn.textContent = "Running...";
+        output.innerText = "Running...";
+        watchdog = setTimeout(haltExecution, executionTimeout);
+
+        const file = document.getElementById("fileInput").files[0];
+        if (file) {
+            const reader = new FileReader();
+            reader.onload = () => worker.postMessage({ type: 'RUN', code, fileName: file.name, fileContent: reader.result });
+            reader.readAsText(file);
+        } else {
+            worker.postMessage({ type: 'RUN', code });
+        }
+    };
+
+    function updateLines() {
+        const lines = textarea.value.split("\n").length;
+        lineNumbers.innerText = Array.from({length: lines}, (_, i) => i + 1).join("\n");
+    }
+
+    textarea.addEventListener("input", updateLines);
+    textarea.addEventListener("scroll", () => { lineNumbers.scrollTop = textarea.scrollTop; });
+
+    textarea.addEventListener("keydown", function(e) {
+        if (e.key === "Tab") {
+            e.preventDefault();
+            const start = this.selectionStart;
+            this.value = this.value.substring(0, start) + "    " + this.value.substring(this.selectionEnd);
+            this.selectionStart = this.selectionEnd = start + 4;
+            updateLines();
+        }
+        if (e.key === "Enter") {
+            e.preventDefault();
+            const start = this.selectionStart;
+            const lineStart = this.value.lastIndexOf("\n", start - 1) + 1;
+            const currentLine = this.value.substring(lineStart, start);
+            let indent = (currentLine.match(/^\s*/) || [""])[0];
+            if (currentLine.trim().endsWith(":")) indent += "    ";
+            const res = "\n" + indent;
+            this.value = this.value.substring(0, start) + res + this.value.substring(this.selectionEnd);
+            this.selectionStart = this.selectionEnd = start + res.length;
+            updateLines();
+        }
+    });
+
+    document.getElementById("themeToggle").onclick = () => {
+        document.body.classList.toggle("light");
+        document.getElementById("themeToggle").textContent = document.body.classList.contains("light") ? "☀️" : "🌙";
+    };
+    document.getElementById("clear-btn").onclick = () => output.innerText = "";
+    document.getElementById("downloadOutputBtn").onclick = () => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([output.innerText], {type: "text/plain"}));
+        a.download = "output.txt"; a.click();
+    };
+
+    startWorker(); updateLines();
+</script>
+</body>
+</html>
